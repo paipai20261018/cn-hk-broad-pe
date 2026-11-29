@@ -48,6 +48,29 @@ DJ_URL = "https://danjuanfunds.com/djapi/index_eva/dj"
 HIST_URL = "https://danjuanfunds.com/djapi/index_eva/pe_history/{code}?day=all"
 JCS_LIST_URL = "https://ai2.jiucaishuo.com/api/index-valuation?category=jw"
 JCS_HIST_URL = "https://ai2.jiucaishuo.com/api/index-valuation/history?code={code}"
+JCS_SECTOR_URL = "https://ai2.jiucaishuo.com/api/index-valuation?category=hy"  # 行业板块
+
+# A股板块白名单：申万一级行业 + 代表性主题指数，剔除 PE<=0(亏损)与纯宽基重复项
+SECTOR_CODES = {
+    # 申万一级行业（31 个）
+    "801010.SI": "农林牧渔", "801030.SI": "基础化工", "801040.SI": "钢铁",
+    "801050.SI": "有色金属", "801080.SI": "电子", "801110.SI": "家用电器",
+    "801120.SI": "食品饮料", "801130.SI": "纺织服饰", "801140.SI": "轻工制造",
+    "801150.SI": "医药生物", "801160.SI": "公用事业", "801170.SI": "交通运输",
+    "801180.SI": "房地产", "801200.SI": "商贸零售", "801210.SI": "社会服务",
+    "801230.SI": "综合", "801710.SI": "建筑材料", "801720.SI": "建筑装饰",
+    "801730.SI": "电力设备", "801740.SI": "国防军工", "801750.SI": "计算机",
+    "801760.SI": "传媒", "801770.SI": "通信", "801780.SI": "银行",
+    "801790.SI": "非银金融", "801880.SI": "汽车", "801890.SI": "机械设备",
+    "801950.SI": "煤炭", "801960.SI": "石油石化", "801970.SI": "环保",
+    "801980.SI": "美容护理",
+    # 代表性主题板块
+    "399975.SZ": "证券公司", "399997.SZ": "白酒", "931151.CSI": "光伏产业",
+    "931719.CSI": "电池", "930598.CSI": "稀土产业", "931079.CSI": "5G通信",
+    "930713.CSI": "人工智能", "931484.CSI": "医药创新", "h30184.CSI": "半导体",
+    "930652.CSI": "CS电子", "000991.SH": "全指医药", "399976.SZ": "新能源车",
+}
+SECTOR_FILE = os.path.join(BASE_DIR, "sector_cache.json")
 
 # 蛋卷时间戳按北京时间解读；显式指定时区，避免 GitHub Actions(UTC) 下日期少一天
 TZ8 = datetime.timezone(datetime.timedelta(hours=8))
@@ -336,6 +359,88 @@ def fetch_india():
         return None
 
 
+def fetch_sectors():
+    """A股板块：韭圈儿 category=hy，取申万一级行业 + 代表主题。
+    当前 PE / 分位直接用韭圈儿值，历史序列用于走势图。PE<=0 亏损板块剔除。"""
+    print("抓取 A股板块估值 (韭圈儿 hy) ...")
+    j = get_json(JCS_SECTOR_URL, headers=UA_JCS)
+    if not j or "rows" not in j:
+        print("  !! 板块列表失败，尝试缓存")
+        return load_sector_cache()
+    data_date = j.get("new_update_time") or str(datetime.datetime.now(TZ8).date())
+    rows = []
+    for it in j["rows"]:
+        code = it["code"]
+        if code not in SECTOR_CODES:
+            continue
+        pe = float(it.get("pe") or 0)
+        if pe <= 0:  # 亏损行业 PE 为负，分位无意义
+            print(f"    跳过亏损板块 {code} {it.get('name')} PE={pe}")
+            continue
+        pct = round(float(it.get("pe_pct") or 0), 1)
+        name = SECTOR_CODES[code]
+        # 抓历史序列（月频采样，P5~P95 裁剪极端值）
+        series = []
+        h = get_json(JCS_HIST_URL.format(code=code), headers=UA_JCS)
+        lo = hi = median = None
+        if h and h.get("series"):
+            pts = []
+            for x in h["series"]:
+                v = x.get("value")
+                if not v or v <= 0:
+                    continue
+                try:
+                    d = datetime.date.fromisoformat(x["date"])
+                except Exception:
+                    continue
+                pts.append((d, float(v)))
+            if pts:
+                pes = [p for _, p in pts]
+                srt = sorted(pes)
+                n = len(srt)
+                lo, hi, median = (round(srt[int(n * .05)], 2),
+                                  round(srt[int(n * .95)], 2), round(srt[n // 2], 2))
+                # 只保留近 10 年、月频
+                cut = pts[-1][0] - datetime.timedelta(days=3653)
+                series = month_series([(d, min(max(p, lo), hi)) for d, p in pts if d >= cut])
+        lv, lv_cls = level_of(pct)
+        rows.append({
+            "code": code, "name": name, "market": "S", "group": "申万行业" if code.startswith("801") else "主题板块",
+            "pe": round(pe, 2), "pct": pct, "lo": lo, "hi": hi, "median": median,
+            "years": 10.0, "start": (series[0][0] if series else ""), "end": data_date,
+            "enough10y": True, "level": lv, "levelCls": lv_cls,
+            "pb": round(float(it.get("pb") or 0), 2) or None, "roe": None,
+            "div": None, "ytd": None, "series": series,
+            "histEnd": data_date, "histStale": False, "source": "韭圈儿(行业)",
+        })
+        print(f"    {name}: PE={round(pe,2)} 分位={pct}% {lv}")
+        time.sleep(0.12)
+    if len(rows) >= 10:
+        save_sector_cache(rows, data_date)
+        return rows
+    print("  !! 有效板块过少，回退缓存")
+    return load_sector_cache()
+
+
+def save_sector_cache(rows, data_date):
+    with open(SECTOR_FILE, "w", encoding="utf-8") as f:
+        json.dump({"date": data_date, "sectors": rows}, f,
+                  ensure_ascii=False, separators=(",", ":"))
+
+
+def load_sector_cache():
+    if not os.path.exists(SECTOR_FILE):
+        print("  !! 无板块缓存")
+        return []
+    try:
+        d = json.load(open(SECTOR_FILE, encoding="utf-8"))
+        print("  从缓存读取板块", len(d["sectors"]), "个，数据日", d.get("date"))
+        return d["sectors"]
+    except Exception as e:
+        print("  !! 板块缓存读取失败", e)
+        return []
+
+
 def save_cache(rows, data_date):
     with open(CACHE_FILE, "w", encoding="utf-8") as f:
         json.dump({"date": data_date, "indices": rows}, f,
@@ -367,6 +472,7 @@ def main():
     GLOBAL_FROM_CACHE = False
     cn = fetch_cn_hk()
     gl = fetch_global()
+    sectors = fetch_sectors()
     indices = cn + gl
     a = [r for r in indices if r["market"] == "A"]
     hk = [r for r in indices if r["market"] == "HK"]
@@ -379,23 +485,26 @@ def main():
         "generated_at": now.strftime("%Y-%m-%d %H:%M") + " (北京时间)",
         "date": latest,
         "list_date": GLOBAL_LIST_DATE,
-        "source": "蛋卷基金（A股/港股） + 韭圈儿（全球）",
+        "source": "蛋卷基金（A股/港股） + 韭圈儿（全球/行业） + finlive（印度）",
         "method": "当前 PE 在近 10 年历史 PE 序列中的百分位；分位越低越便宜。"
-                  "上市不足 10 年者按可得全部历史；极端盈利失真值已从区间与走势图剔除。",
+                  "上市不足 10 年者按可得全部历史；极端盈利失真值已从区间与走势图剔除。"
+                  "A股板块中亏损行业（PE为负）不纳入。",
         "global_from_cache": GLOBAL_FROM_CACHE,
         "markets": {
             "all": summarize(indices),
             "a": summarize(a),
             "hk": summarize(hk),
             "g": summarize(g),
+            "s": summarize(sectors),
         },
         "indices": indices,
+        "sectors": sectors,
     }
     path = os.path.join(BASE_DIR, "data.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
     print("已写出", path, "共", len(indices), "个宽基（A股", len(a),
-          "/ 港股", len(hk), "/ 全球", len(g), "）")
+          "/ 港股", len(hk), "/ 全球", len(g), "）+", len(sectors), "个A股板块")
 
 
 if __name__ == "__main__":
