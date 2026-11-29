@@ -90,6 +90,10 @@ GLOBAL_NAMES = {
 # 数据序列严重滞后（停在 2022 年）或属于 A股主题，不予纳入
 GLOBAL_SKIP = {"TWII.TW", "980001.SZ"}
 
+# 印度：韭圈儿列表无印度，但其 SENSEX 历史停在 2023 年，不可用。
+# 改用 finlive.in 的 NIFTY 50 月度 PE 表（1998 至今），自行算近 10 年分位。
+INDIA_URL = "https://www.finlive.in/market-meter/nifty-pe"
+
 
 def get_json(url, headers=None, retry=2):
     for i in range(retry):
@@ -267,11 +271,69 @@ def fetch_global():
         print(f"    PE={pe} 分位={pct}% 区间={lo}~{hi} 走势截至={hist_end or '无'} {'[滞后]' if stale else ''}")
         time.sleep(0.2)
 
+    # 追加印度 NIFTY 50（独立于韭圈儿分类）
+    india = fetch_india()
+    if india:
+        rows.append(india)
+
     if len(rows) >= 8:
         save_cache(rows, data_date)
         return rows
     print("  !! 有效指数过少，回退缓存")
     return load_cache()
+
+
+def fetch_india():
+    """印度 NIFTY 50：finlive.in 月度 PE 表，自算近 10 年分位（纯标准库解析）。"""
+    import re
+    from html import unescape
+    print("抓取印度 NIFTY 50 (finlive.in) ...")
+    try:
+        r = requests.get(INDIA_URL, headers=UA_DJ, timeout=20)
+        html = r.text
+        # 当前 PE（去标签后的文本里找）
+        plain = re.sub(r"<[^>]+>", " ", html)
+        plain = unescape(re.sub(r"\s+", " ", plain))
+        m = re.search(r"NIFTY\s*50\s*PE\s*:\s*([\d.]+)", plain)
+        cur = round(float(m.group(1)), 2) if m else None
+        # 月度表：抓 <tr> 里第一个单元格是年份的行
+        month_vals = []
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S | re.I):
+            cells = [unescape(re.sub(r"<[^>]+>", "", c)).strip()
+                     for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S | re.I)]
+            if not cells or not re.fullmatch(r"19\d{2}|20\d{2}", cells[0]):
+                continue
+            y = int(cells[0])
+            for mi, c in enumerate(cells[1:13], 1):
+                try:
+                    v = float(c)
+                except ValueError:
+                    continue
+                if v > 0 and y >= datetime.date.today().year - 10:
+                    month_vals.append((f"{y}-{mi:02d}", v))
+        if not cur or len(month_vals) < 60:
+            print("  !! 印度数据解析失败，跳过")
+            return None
+        pes = [v for _, v in month_vals]
+        pct = round(sum(1 for v in pes if v <= cur) / len(pes) * 100, 1)
+        srt = sorted(pes)
+        lo, hi, median = round(srt[int(len(srt) * .05)], 2), round(srt[int(len(srt) * .95)], 2), round(srt[len(srt) // 2], 2)
+        lv, lv_cls = level_of(pct)
+        series = sorted(month_vals)
+        row = {
+            "code": "NIFTY50.IN", "name": "印度NIFTY50", "market": "G", "group": "新兴市场",
+            "pe": cur, "pct": pct, "lo": lo, "hi": hi, "median": median,
+            "years": 10.0, "start": series[0][0], "end": str(datetime.date.today()),
+            "enough10y": True, "level": lv, "levelCls": lv_cls,
+            "pb": None, "roe": None, "div": None, "ytd": None,
+            "series": series, "histEnd": str(datetime.date.today()), "histStale": False,
+            "source": "finlive.in（月度）",
+        }
+        print(f"    PE={cur} 分位={pct}% 区间={lo}~{hi} 样本={len(pes)}月 {lv}")
+        return row
+    except Exception as e:
+        print("  !! 印度抓取失败", type(e).__name__, str(e)[:80])
+        return None
 
 
 def save_cache(rows, data_date):
