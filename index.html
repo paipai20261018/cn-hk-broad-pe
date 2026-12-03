@@ -76,8 +76,8 @@
   .sheet{background:var(--card);border-radius:11px;margin-top:12px;overflow:hidden;
          box-shadow:0 1px 3px rgba(20,40,80,.04)}
   .thead,.trow{display:grid;
-    grid-template-columns:minmax(88px,1.08fr) 58px minmax(86px,.98fr) minmax(92px,1.02fr);
-    align-items:center;gap:6px;padding:0 11px}
+    grid-template-columns:minmax(78px,1.05fr) 50px 50px minmax(76px,.92fr) minmax(78px,.92fr);
+    align-items:center;gap:5px;padding:0 11px}
   .thead{height:38px;background:#fafbfd;border-bottom:1px solid var(--line);
          font-size:11.5px;color:var(--muted);font-weight:600}
   .thead div:nth-child(n+2){text-align:center}
@@ -91,6 +91,10 @@
   .tg.s{background:#e07a2f}.tg.sw{background:#0d9488}.tg.theme{background:#7b5cd6}.tg.warn{background:#e9a23b}
   .pe{text-align:center;font-size:14px;font-weight:700;font-variant-numeric:tabular-nums}
   .pe small{display:block;font-size:10px;color:var(--muted);font-weight:400;margin-top:2px}
+  .pe .eyield{display:block;font-size:10.5px;font-weight:700;margin-top:3px;
+              font-variant-numeric:tabular-nums;opacity:.95}
+  .tg.grp{background:#8794a6}
+  .c-muted{color:var(--muted)}
   .pc{text-align:center}
   .pc b{font-size:17px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
   .pc .lv{font-size:10.5px;font-weight:600;margin-top:1px}
@@ -123,6 +127,21 @@
   .gextra div{background:#fff;border:1px solid var(--line);border-radius:7px;padding:6px 4px;text-align:center}
   .gextra b{display:block;font-size:12.5px;font-variant-numeric:tabular-nums}
   .gextra span{font-size:10px;color:var(--muted)}
+
+  /* 盈利收益率卡 */
+  .eybox{margin-top:9px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:10px 11px}
+  .eybox .eyhd{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+  .eybox .eyv{font-size:23px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
+  .eybox .eytag{font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;color:#fff}
+  .eybox .eydesc{font-size:11.5px;color:#5b6573;line-height:1.65;margin-top:7px}
+  .eybox .eybar{height:9px;border-radius:5px;margin:10px 0 4px;position:relative;
+    background:linear-gradient(90deg,#e05c5c 0%,#e8a13a 28%,#8fbf7a 55%,#2f9e6e 100%)}
+  .eybox .eybar i{position:absolute;top:-4px;width:3px;height:17px;background:var(--navy);
+    border-radius:2px;transform:translateX(-50%)}
+  .eybox .eysc{display:flex;justify-content:space-between;font-size:9.5px;color:var(--muted)}
+  .eybox .eycmp{font-size:11px;color:#3d4857;background:#f4f7fc;border-radius:6px;
+    padding:6px 8px;margin-top:8px;line-height:1.6}
+  .eybox .eycmp b{color:var(--navy)}
 
   .empty{padding:28px 12px;text-align:center;color:var(--muted);font-size:13px}
 
@@ -167,6 +186,7 @@
       <span class="clab">排序</span>
       <button class="chip on" data-s="pct_asc">分位从低到高</button>
       <button class="chip" data-s="pct_desc">从高到低</button>
+      <button class="chip" data-s="ey_desc">盈利率高到低</button>
       <button class="chip" data-s="name">按名称</button>
     </div>
     <div class="crow filt">
@@ -200,6 +220,8 @@
       但当前 PE 与分位均为数据日最新值。<br>
       <b>A股板块</b>：数据来自韭圈儿行业估值，取申万一级行业与代表主题板块，
       分位为其公布的近 10 年 PE 分位；亏损行业（PE 为负）不纳入。区间按 P5~P95 常见区间裁剪。<br>
+      <b>盈利收益率</b> = 1 ÷ PE，表示按当前盈利水平每投入 100 元每年对应的盈利回报，与债券利率同口径、可直接比较，越高越便宜。
+      采用本杰明·格雷厄姆的经验标准：超过 2 倍无风险利率（10 年期国债约 2.0%，即 4%）时相对债券更有吸引力。<br>
       每交易日自动更新；PE 为整体法 TTM，仅供估值参考，<b>不构成投资建议</b>。
     </div>
     <div style="text-align:center;margin-top:10px" id="gen"></div>
@@ -213,6 +235,20 @@ let curTab = 'broad', curM = 'all', curS = 'pct_asc', curF = 'all', openCode = n
 const fmt = n => (n == null ? '—' : Number(n).toFixed(2));
 const cls = c => 'c-' + c;
 const bgc = c => 'bg-' + c;
+
+// 盈利收益率（Earnings Yield）= 1/PE × 100%，即每单位价格对应的盈利回报
+const eyOf = pe => (pe != null && pe > 0) ? 100 / pe : null;
+const EFMT = n => (n == null ? '—' : Number(n).toFixed(2) + '%');
+// 无风险利率参考（10年期国债，年化 %），用于格雷厄姆「盈利收益率 > 2倍国债」经验
+const RF = 2.0;
+// 盈利收益率分档：越高越便宜（鲜绿）；对比 2 倍国债 ≈ 4% 为「有吸引力」门槛
+function eyLevel(v){
+  if(v == null) return {label:'—', cls:'muted'};
+  if(v >= 8)  return {label:'很有吸引力', cls:'low'};
+  if(v >= RF*2) return {label:'有吸引力', cls:'low2'};
+  if(v >= RF) return {label:'一般', cls:'mid'};
+  return {label:'偏低', cls:'high2'};
+}
 
 // 当前页的数据源（宽基 or 板块），后续所有渲染基于此
 function curList(){ return curTab === 'sector' ? (D.sectors || []) : D.indices; }
@@ -303,6 +339,23 @@ function detail(x){
   const stale = x.histStale ? `<div class="note">走势序列更新至 ${x.histEnd}（该市场 PE 历史维护较慢）；当前 PE 与 10 年分位为 ${x.end} 最新数据。</div>` : '';
   const shortY = !x.enough10y ? `<div class="note">该指数 ${x.start} 才有数据，实际仅 ${x.years} 年历史，分位按可得全部历史计算，与满 10 年的指数不完全可比。</div>` : '';
   const outNote = outR ? `<div class="note">当前 PE 已${x.pe>x.hi?'高于':'低于'}近 10 年常见区间（P5~P90），估值处在历史极端位置。</div>` : '';
+  // 盈利收益率卡（Earnings Yield = 1/PE）
+  const ey = eyOf(x.pe), eyl = eyLevel(ey);
+  const eyPct = ey == null ? 0 : Math.max(0, Math.min(100, ey / 12 * 100));
+  const eyBox = `<div class="eybox">
+    <div class="eyhd">
+      <div><span style="font-size:11px;color:var(--muted)">盈利收益率</span>
+        <div class="eyv ${cls(eyl.cls)}">${EFMT(ey)}</div></div>
+      <span class="eytag ${bgc(eyl.cls)}">${eyl.label}</span>
+    </div>
+    <div class="eybar"><i style="left:${eyPct}%"></i></div>
+    <div class="eysc"><span>0% 贵</span><span>4% 有吸引力线</span><span>8% 很有吸引力</span><span>12% 极便宜</span></div>
+    <div class="eydesc">盈利收益率 = 1 ÷ PE，表示按当前盈利水平，每投入 100 元每年对应的盈利回报。它和债券利率同一口径，可互相比较，<b>越高越便宜</b>。</div>
+    <div class="eycmp">格雷厄姆经验：盈利收益率超过 <b>2 倍无风险利率</b>（10 年期国债约 ${RF.toFixed(1)}%，即 <b>${(RF*2).toFixed(0)}%</b>）时，相对债券更有吸引力。
+      ${ey == null ? '' : (ey >= RF*2
+        ? `当前 ${EFMT(ey)}，已达/超过该门槛。`
+        : `当前 ${EFMT(ey)}，尚未达到该门槛。`)}</div>
+  </div>`;
   return `<div class="detail" onclick="event.stopPropagation()">
     <div class="dt">当前 PE <b>${fmt(x.pe)}</b>，位于近 ${yr} <b>${x.pct}%</b> 分位 —— ${cmp}。
       ${hasS?'橙色虚线为当前 PE 水平。':''}</div>
@@ -315,6 +368,7 @@ function detail(x){
       <div class="dstat"><b>${hasR?fmt(x.hi):'—'}</b><span>${isG?'常见上沿':'区间最高'}</span></div>
       <div class="dstat"><b>${pos==null?'—':pos.toFixed(0)+'%'}</b><span>区间位置</span></div>
     </div>
+    ${eyBox}
     ${extra}${stale}${shortY}${outNote}
   </div>`;
 }
@@ -330,11 +384,12 @@ function renderList(){
   if(curF === 'high') rows = rows.filter(r => r.pct >= 80);
   if(curS === 'pct_asc')  rows.sort((a,b)=>a.pct-b.pct);
   if(curS === 'pct_desc') rows.sort((a,b)=>b.pct-a.pct);
+  if(curS === 'ey_desc')  rows.sort((a,b)=>(eyOf(b.pe)||0)-(eyOf(a.pe)||0));
   if(curS === 'name')     rows.sort((a,b)=>a.name.localeCompare(b.name,'zh'));
 
-  // 表头：板块页第4列改为"10年区间"（同宽基），保持结构一致
+  // 表头：指数/板块 · 当前PE · 盈利收益率 · 10年分位 · 10年区间
   document.querySelector('.thead').innerHTML =
-    `<div>${isSec?'板块':'指数'}</div><div>当前PE</div><div>10年分位</div><div>10年区间</div>`;
+    `<div>${isSec?'板块':'指数'}</div><div>当前PE</div><div>盈利率</div><div>10年分位</div><div>10年区间</div>`;
 
   document.getElementById('list').innerHTML = rows.length ? rows.map(r=>{
     const hasR = r.lo != null && r.hi != null;
@@ -351,6 +406,10 @@ function renderList(){
         </div>
       </div>
       <div class="pe">${fmt(r.pe)}<small>${isSec?'近10年':r.group}</small></div>
+      <div class="pe">
+        <b class="${cls(eyLevel(eyOf(r.pe)).cls)}" style="font-size:13px">${EFMT(eyOf(r.pe))}</b>
+        <small>${eyLevel(eyOf(r.pe)).label}</small>
+      </div>
       <div class="pc">
         <b class="${cls(r.levelCls)}">${r.pct.toFixed(1)}%</b>
         <div class="lv ${cls(r.levelCls)}">${r.level}</div>
